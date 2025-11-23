@@ -5,9 +5,11 @@ from pointllm import conversation as conversation_lib
 from dataclasses import dataclass
 from typing import Optional, Dict, Sequence
 import torch
+from torch.utils.data import Dataset
 
 import numpy as np
 import os
+import json
 
 IGNORE_INDEX = -100
 
@@ -273,3 +275,24 @@ def make_fuzzy_point_cloud(point_cloud, keep_ratio=0.5, noise_std=0.005, renorma
             fuzzy_pc = pc_normalize(fuzzy_pc)
 
     return fuzzy_pc
+
+
+class ObjectPointCloudDataset(Dataset):
+    """Minimal Objaverse point-cloud-only dataset used for evaluation."""
+
+    def __init__(self, data_path, anno_path, pointnum=8192, conversation_types=("simple_description",), use_color=False, tokenizer=None):
+        self.data_path = data_path
+        self.pointnum = pointnum
+        self.use_color = use_color
+        with open(anno_path, "r") as fp:
+            annos = json.load(fp)
+        self.object_ids = [anno["object_id"] for anno in annos]
+
+    def __len__(self):
+        return len(self.object_ids)
+
+    def __getitem__(self, idx):
+        object_id = self.object_ids[idx]
+        point_cloud = load_objaverse_point_cloud(self.data_path, object_id, pointnum=self.pointnum, use_color=self.use_color)
+        point_cloud = torch.from_numpy(point_cloud).float()
+        return {"object_ids": object_id, "point_clouds": point_cloud}

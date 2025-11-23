@@ -22,10 +22,10 @@ def _step_logits(model, point_clouds, input_ids, attention_mask, past_key_values
 def contrastive_point_decoding(
     model,
     tokenizer,
-    input_ids: torch.LongTensor,
-    attention_mask: Optional[torch.LongTensor] = None,
     full_point_clouds: torch.FloatTensor,
     fuzzy_point_clouds: torch.FloatTensor,
+    input_ids: torch.LongTensor,
+    attention_mask: Optional[torch.LongTensor] = None,
     max_new_tokens: int = 512,
     contrastive_top_k: int = 6,
     alpha: float = 0.6,

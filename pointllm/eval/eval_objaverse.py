@@ -8,9 +8,7 @@ from pointllm.model import *
 from pointllm.model.utils import KeywordsStoppingCriteria
 from pointllm.data import ObjectPointCloudDataset
 from tqdm import tqdm
-from transformers import AutoTokenizer
-from pointllm.eval.evaluator import start_evaluation
-
+from transformers import AutoTokenizer, BitsAndBytesConfig
 import os
 import json
 
@@ -29,7 +27,35 @@ def init_model(args):
     print(f'[INFO] Model name: {os.path.basename(model_name)}')
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
-    model = PointLLMLlamaForCausalLM.from_pretrained(model_name, low_cpu_mem_usage=False, use_cache=True, torch_dtype=torch.bfloat16).cuda()
+
+    model_kwargs = dict(low_cpu_mem_usage=True, use_cache=True)
+    if args.load_in_4bit:
+        print("[INFO] Loading model in 4-bit quantized mode.")
+        quantization_config = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_use_double_quant=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+        )
+        model_kwargs.update({
+            "quantization_config": quantization_config,
+            "device_map": args.device_map_4bit,
+        })
+    else:
+        model_kwargs["torch_dtype"] = torch.float16
+
+    try:
+        model = PointLLMLlamaForCausalLM.from_pretrained(model_name, **model_kwargs)
+    except ValueError as e:
+        # Older accelerate versions may call .to() with a single-device map; retry without device_map.
+        if args.load_in_4bit and "4-bit" in str(e):
+            print("[Warning] 4-bit load failed with device_map; retrying without device_map (model will stay on CPU/GPU per backend).")
+            model_kwargs.pop("device_map", None)
+            model = PointLLMLlamaForCausalLM.from_pretrained(model_name, **model_kwargs)
+        else:
+            raise
+    if not args.load_in_4bit:
+        model = model.cuda()
     model.initialize_tokenizer_point_backbone_config_wo_embedding(tokenizer)
 
     conv_mode = "vicuna_v1_1"
@@ -101,14 +127,19 @@ def start_generation(model, tokenizer, conv, dataloader, annos, prompt_index, ou
     prompt = conv.get_prompt()
     inputs = tokenizer([prompt])
 
-    input_ids_ = torch.as_tensor(inputs.input_ids).cuda() # * tensor of 1, L
+    # place prompt on the model's first device
+    input_ids_ = torch.as_tensor(inputs.input_ids).to(model.device) # * tensor of 1, L
 
     stopping_criteria = KeywordsStoppingCriteria([stop_str], tokenizer, input_ids_)
 
     responses = []
+    print("[DEBUG] Entering first DataLoader iteration (loading batch 0)...", flush=True)
+
 
     for batch in tqdm(dataloader):
-        point_clouds = batch["point_clouds"].cuda().to(model.dtype) # * tensor of B, N, C(3)
+        print("[DEBUG] Batch 0 loaded. Starting model.forward...", flush=True)
+
+        point_clouds = batch["point_clouds"].to(model.device).to(model.dtype) # * tensor of B, N, C(3)
         object_ids = batch["object_ids"] # * list of string 
 
         batchsize = len(object_ids)
@@ -175,6 +206,7 @@ def main(args):
             results = json.load(fp)
 
     if args.start_eval:
+        from pointllm.eval.evaluator import start_evaluation
         evaluated_output_file = args.output_file.replace(".json", f"_evaluated_{args.gpt_type}.json")
         eval_type_mapping = {
             "captioning": "object-captioning",
@@ -186,6 +218,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model_name", type=str, \
         default="RunsenXu/PointLLM_7B_v1.2") 
+    parser.add_argument("--load_in_4bit", dest="load_in_4bit", action="store_true", help="Load the LLM weights with 4-bit quantization (optional).")
+    parser.add_argument("--no_load_in_4bit", dest="load_in_4bit", action="store_false", help="Disable 4-bit quantization and load FP16 weights (default).")
+    parser.set_defaults(load_in_4bit=False)
+    parser.add_argument("--device_map_4bit", type=str, default="auto", help="Device map strategy when using 4-bit quantization (e.g., auto, balanced_low_0).")
 
     # * dataset type
     parser.add_argument("--data_path", type=str, default="data/objaverse_data", required=False)

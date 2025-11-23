@@ -18,6 +18,17 @@ except Exception:
 
 import os
 
+
+def resolve_model_device(model: torch.nn.Module) -> torch.device:
+    """Return the primary device for a (possibly dispatched) model."""
+    devices = [p.device for p in model.parameters() if p.device.type != "meta"]
+    if not devices:
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for dev in devices:
+        if dev.type == "cuda":
+            return dev
+    return devices[0]
+
 def load_point_cloud(args):
     object_id = args.object_id
     print(f"[INFO] Loading point clouds using object_id: {object_id}")
@@ -50,6 +61,7 @@ def init_model(args):
 
     tokenizer = AutoTokenizer.from_pretrained(model_path)
     quant_config = None
+    model_kwargs = dict(low_cpu_mem_usage=True, use_cache=True)
     if args.load_in_4bit or args.load_in_8bit:
         if BitsAndBytesConfig is None:
             raise ImportError("BitsAndBytesConfig not available. Please update transformers or install bitsandbytes.")
@@ -61,22 +73,36 @@ def init_model(args):
             bnb_4bit_use_double_quant=True,
         )
         print(f"[INFO] Loading with quantization: 4bit={args.load_in_4bit}, 8bit={args.load_in_8bit}, compute_dtype={args.bnb_compute_dtype}")
+        model_kwargs.update({
+            "quantization_config": quant_config,
+            "device_map": "auto",
+        })
+    else:
+        model_kwargs["torch_dtype"] = args.torch_dtype
 
-    model = PointLLMLlamaForCausalLM.from_pretrained(
-        model_path,
-        low_cpu_mem_usage=False,
-        use_cache=True,
-        torch_dtype=args.torch_dtype,
-        quantization_config=quant_config,
-        device_map="auto" if quant_config is not None else None,
-    )
-    # Keep point backbone/projector in (half) precision on CUDA
-    model = model.cuda()
+    try:
+        model = PointLLMLlamaForCausalLM.from_pretrained(model_path, **model_kwargs)
+    except ValueError as e:
+        if quant_config is not None and "4-bit" in str(e):
+            print("[Warning] Quantized load failed with device_map; retrying without device_map dispatch.")
+            model_kwargs.pop("device_map", None)
+            model = PointLLMLlamaForCausalLM.from_pretrained(model_path, **model_kwargs)
+        else:
+            raise
+
+    if quant_config is None:
+        model = model.cuda()
+        model_device = torch.device("cuda")
+    else:
+        model_device = resolve_model_device(model)
+
+    # Keep point backbone/projector in (half) precision on the model device
     mm = model.get_model()
-    mm.point_backbone = mm.point_backbone.to(dtype=args.point_dtype, device="cuda")
-    mm.point_proj = mm.point_proj.to(dtype=args.point_dtype, device="cuda")
+    mm.point_backbone = mm.point_backbone.to(dtype=args.point_dtype, device=model_device)
+    mm.point_proj = mm.point_proj.to(dtype=args.point_dtype, device=model_device)
     model.initialize_tokenizer_point_backbone_config_wo_embedding(tokenizer)
 
+    args.model_device = model_device
     model.eval()
 
     mm_use_point_start_end = getattr(model.config, "mm_use_point_start_end", False)
@@ -97,6 +123,7 @@ def init_model(args):
     return model, tokenizer, point_backbone_config, keywords, mm_use_point_start_end, conv
 
 def start_conversation(args, model, tokenizer, point_backbone_config, keywords, mm_use_point_start_end, conv):
+    model_device = getattr(args, "model_device", resolve_model_device(model))
     point_token_len = point_backbone_config['point_token_len']
     default_point_patch_token = point_backbone_config['default_point_patch_token']
     default_point_start_token = point_backbone_config['default_point_start_token']
@@ -129,9 +156,9 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
         except Exception as e:
             print(f"[ERROR] {e}")
             continue
-        point_clouds = point_clouds.to(device="cuda", dtype=args.point_dtype)
+        point_clouds = point_clouds.to(device=model_device, dtype=args.point_dtype)
         fuzzy_point_clouds = (
-            None if fuzzy_point_clouds is None else fuzzy_point_clouds.to(device="cuda", dtype=args.point_dtype)
+            None if fuzzy_point_clouds is None else fuzzy_point_clouds.to(device=model_device, dtype=args.point_dtype)
         )
 
         # Reset the conversation template
@@ -158,8 +185,8 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
             prompt = conv.get_prompt()
             inputs = tokenizer([prompt])
 
-            input_ids = torch.as_tensor(inputs.input_ids).cuda()
-            attention_mask = torch.as_tensor(inputs.attention_mask).cuda()
+            input_ids = torch.as_tensor(inputs.input_ids, device=model_device)
+            attention_mask = torch.as_tensor(inputs.attention_mask, device=model_device)
 
             stopping_criteria = KeywordsStoppingCriteria(keywords, tokenizer, input_ids)
             stop_str = keywords[0]
@@ -214,7 +241,7 @@ if __name__ == "__main__":
        default="RunsenXu/PointLLM_7B_v1.2")
 
     parser.add_argument("--data_path", type=str, default="data/objaverse_data")
-    parser.add_argument("--torch_dtype", type=str, default="float32", choices=["float32", "float16", "bfloat16"])
+    parser.add_argument("--torch_dtype", type=str, default="float16", choices=["float32", "float16", "bfloat16"])
     parser.add_argument("--point_dtype", type=str, default="float16", choices=["float16", "bfloat16"], help="Precision for point backbone/projector.")
     parser.add_argument("--load_in_4bit", action="store_true", help="Quantize LLM to 4bit (requires bitsandbytes).")
     parser.add_argument("--load_in_8bit", action="store_true", help="Quantize LLM to 8bit (requires bitsandbytes).")
