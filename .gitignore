@@ -29,3 +29,8 @@ data/modelnet40_data/
 # Logs / outputs
 *.log
 *.out
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
