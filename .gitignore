@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.so
+
+# Environments
+.venv/
+.env
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Checkpoints / weights / large artifacts
+*.bin
+*.safetensors
+*.pt
+*.ckpt
+PointLLM_7B_v1.2/
+
+# Data caches
+data/objaverse_data/
+data/objaverse_raw/
+data/modelnet40_data/
+
+# Logs / outputs
+*.log
+*.out
