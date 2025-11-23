@@ -23,6 +23,7 @@ def contrastive_point_decoding(
     model,
     tokenizer,
     input_ids: torch.LongTensor,
+    attention_mask: Optional[torch.LongTensor] = None,
     full_point_clouds: torch.FloatTensor,
     fuzzy_point_clouds: torch.FloatTensor,
     max_new_tokens: int = 512,
@@ -40,6 +41,7 @@ def contrastive_point_decoding(
         model: PointLLM causal LM.
         tokenizer: Tokenizer for eos/stop handling.
         input_ids: Prompt tokens (B, L), typically batch size 1.
+        attention_mask: Padding mask aligned with input_ids; defaults to all ones.
         full_point_clouds: Anchor point clouds (B, N, C).
         fuzzy_point_clouds: Noisier point clouds (B, N_fuzzy, C).
         max_new_tokens: Generation budget.
@@ -66,7 +68,12 @@ def contrastive_point_decoding(
     stop_criteria = StoppingCriteriaList(list(stopping_criteria) if stopping_criteria else [])
 
     output_ids = input_ids
-    attention_mask = torch.ones_like(input_ids, device=device)
+    if attention_mask is None:
+        attention_mask = torch.ones_like(input_ids, device=device)
+    else:
+        attention_mask = attention_mask.to(device=device)
+        if attention_mask.shape != input_ids.shape:
+            raise ValueError("attention_mask must have the same shape as input_ids.")
     past_anchor = None
     past_fuzzy = None
 

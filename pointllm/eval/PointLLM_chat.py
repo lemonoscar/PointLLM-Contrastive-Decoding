@@ -129,8 +129,10 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
         except Exception as e:
             print(f"[ERROR] {e}")
             continue
-        point_clouds = point_clouds.cuda().to(args.torch_dtype)
-        fuzzy_point_clouds = None if fuzzy_point_clouds is None else fuzzy_point_clouds.cuda().to(args.torch_dtype)
+        point_clouds = point_clouds.to(device="cuda", dtype=args.point_dtype)
+        fuzzy_point_clouds = (
+            None if fuzzy_point_clouds is None else fuzzy_point_clouds.to(device="cuda", dtype=args.point_dtype)
+        )
 
         # Reset the conversation template
         conv.reset()
@@ -157,6 +159,7 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
             inputs = tokenizer([prompt])
 
             input_ids = torch.as_tensor(inputs.input_ids).cuda()
+            attention_mask = torch.as_tensor(inputs.attention_mask).cuda()
 
             stopping_criteria = KeywordsStoppingCriteria(keywords, tokenizer, input_ids)
             stop_str = keywords[0]
@@ -167,6 +170,7 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
                         model=model,
                         tokenizer=tokenizer,
                         input_ids=input_ids,
+                        attention_mask=attention_mask,
                         full_point_clouds=point_clouds,
                         fuzzy_point_clouds=fuzzy_point_clouds,
                         max_new_tokens=args.max_new_tokens,
@@ -180,6 +184,7 @@ def start_conversation(args, model, tokenizer, point_backbone_config, keywords, 
                 else:
                     output_ids = model.generate(
                         input_ids,
+                        attention_mask=attention_mask,
                         point_clouds=point_clouds,
                         do_sample=True,
                         temperature=1.0,
